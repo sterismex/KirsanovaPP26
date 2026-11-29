@@ -42,3 +42,6 @@ __pycache__/
 *.pyc
 .venv/
 
+table.md
+run.py
+timings.csv
