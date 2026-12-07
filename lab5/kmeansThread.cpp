@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <thread>
+#include <omp.h>
 
 #include "CycleTimer.h"
 
@@ -64,35 +65,38 @@ double dist(double *x, double *y, int nDim) {
 /**
  * Assigns each data point to its "closest" cluster centroid.
  */
-void computeAssignments(WorkerArgs *const args) {
-  double *minDist = new double[args->M];
-  
-  // Initialize arrays
-  for (int m =0; m < args->M; m++) {
-    minDist[m] = 1e30;
-    args->clusterAssignments[m] = -1;
-  }
-
-  // Assign datapoints to closest centroids
-  for (int k = args->start; k < args->end; k++) {
-    for (int m = 0; m < args->M; m++) {
-      double d = dist(&args->data[m * args->N],
-                      &args->clusterCentroids[k * args->N], args->N);
-      if (d < minDist[m]) {
-        minDist[m] = d;
-        args->clusterAssignments[m] = k;
+void computeAssignments(WorkerArgs *const args) 
+{
+  const int M = args->M;
+  const int N = args->N;
+  const int K = args->K;
+  omp_set_num_threads(8); 
+  #pragma omp parallel for schedule(static)
+  for (int m = 0; m < M; m++) 
+  {
+    double *point = &args->data[m * N];
+    double bestDist = 1e30;
+    int bestK = -1;
+    
+    for (int k = 0; k < K; k++)
+     {
+      double d = dist(point, &args->clusterCentroids[k * N], N);
+      if (d < bestDist) 
+      {
+        bestDist = d;
+        bestK = k;
       }
     }
+    args->clusterAssignments[m] = bestK;
   }
-
-  delete[] minDist;
 }
 
 /**
  * Given the cluster assignments, computes the new centroid locations for
  * each cluster.
  */
-void computeCentroids(WorkerArgs *const args) {
+void computeCentroids(WorkerArgs *const args) 
+{
   int *counts = new int[args->K];
 
   // Zero things out
@@ -194,6 +198,10 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
     prevCost[k] = 1e30;
     currCost[k] = 0.0;
   }
+  
+  double totalAssignTime = 0.0;
+  double totalCentroidTime = 0.0;
+  double totalCostTime = 0.0;
 
   /* Main K-Means Algorithm Loop */
   int iter = 0;
@@ -207,12 +215,29 @@ void kMeansThread(double *data, double *clusterCentroids, int *clusterAssignment
     args.start = 0;
     args.end = K;
 
+    // --- ОБОРАЧИВАЕМ ВЫЗОВЫ ТАЙМЕРАМИ (И БОЛЬШЕ НЕ ВЫЗЫВАЕМ ИХ ДВАЖДЫ!) ---
+    double t0 = CycleTimer::currentSeconds();
     computeAssignments(&args);
+    double t1 = CycleTimer::currentSeconds();
+    
     computeCentroids(&args);
+    double t2 = CycleTimer::currentSeconds();
+    
     computeCost(&args);
+    double t3 = CycleTimer::currentSeconds();
+
+    totalAssignTime += (t1 - t0);
+    totalCentroidTime += (t2 - t1);
+    totalCostTime += (t3 - t2);
 
     iter++;
   }
+
+  printf("\n--- PROFILE RESULTS (Total over %d iterations) ---\n", iter);
+  printf("computeAssignments: %.3f ms\n", totalAssignTime * 1000);
+  printf("computeCentroids:   %.3f ms\n", totalCentroidTime * 1000);
+  printf("computeCost:        %.3f ms\n", totalCostTime * 1000);
+  printf("--------------------------------------------------\n");
 
   delete[] currCost;
   delete[] prevCost;
